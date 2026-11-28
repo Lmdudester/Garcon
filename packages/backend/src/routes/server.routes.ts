@@ -17,6 +17,18 @@ export async function serverRoutes(app: FastifyInstance) {
     return serverService.getServer(request.params.id);
   });
 
+  app.get<{ Params: { id: string } }>('/servers/:id/logs', {
+    exposeHeadRoute: false,
+    async onSend(_request, reply) {
+      // Container logs can include sensitive output. Allow same-origin reads in browsers.
+      reply.removeHeader('Access-Control-Allow-Origin');
+      reply.removeHeader('Access-Control-Allow-Credentials');
+      reply.header('Cache-Control', 'no-store');
+    }
+  }, async (request) => {
+    return serverService.getServerLogs(request.params.id);
+  });
+
   app.delete<{ Params: { id: string } }>('/servers/:id', async (request, reply) => {
     await serverService.deleteServer(request.params.id);
     return reply.status(204).send();

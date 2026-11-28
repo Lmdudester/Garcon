@@ -1,5 +1,6 @@
 import type {
   ServerResponse,
+  ServerLogsResponse,
   CreateServerRequest,
   UpdateServerRequest,
   TemplateResponse,
@@ -46,8 +47,8 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function get<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`);
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, { signal });
   return handleResponse<T>(response);
 }
 
@@ -91,6 +92,8 @@ export const api = {
   servers: {
     list: () => get<ServerResponse[]>('/servers'),
     get: (id: string) => get<ServerResponse>(`/servers/${id}`),
+    logs: (id: string, signal: AbortSignal) =>
+      get<ServerLogsResponse>(`/servers/${encodeURIComponent(id)}/logs`, signal),
     create: (data: CreateServerRequest) => post<ServerResponse>('/servers', data),
     edit: (id: string, data: UpdateServerRequest) => patch<ServerResponse>(`/servers/${id}`, data),
     delete: (id: string) => del<void>(`/servers/${id}`),

@@ -13,7 +13,8 @@ export {
   type Server,
   type CreateServerRequest,
   type UpdateServerRequest,
-  type ServerResponse
+  type ServerResponse,
+  type ServerLogsResponse
 } from './types/server.js';
 
 // Template types

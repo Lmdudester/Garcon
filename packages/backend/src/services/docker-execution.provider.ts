@@ -1,14 +1,46 @@
+import { addAbortSignal, Readable } from 'node:stream';
+import { stripVTControlCharacters } from 'node:util';
 import Docker from 'dockerode';
 import type { ContainerInfo, ContainerCreateOptions } from 'dockerode';
-import type { ServerConfig, Template } from '@garcon/shared';
+import type { ServerConfig, ServerLogsResponse, Template } from '@garcon/shared';
 import { config } from '../config/index.js';
 import { createChildLogger } from '../utils/logger.js';
-import { DockerError } from '../utils/errors.js';
+import { DockerError, ServerStateError } from '../utils/errors.js';
 import type { ExecutionProvider, ProcessStatus } from './execution-provider.js';
 
 const logger = createChildLogger('docker-provider');
+const LOG_LINE_LIMIT = 1_000;
+const LOG_BYTE_LIMIT = 8 * 1024 * 1024;
+const LOG_TIMEOUT_MS = 15_000;
+const DOCKER_FRAME_HEADER_BYTES = 8;
 
 type ProcessExitCallback = (serverId: string, exitCode?: number) => void;
+
+function decodeDockerLogs(bytes: Buffer, tty: boolean): string {
+  if (tty) {
+    return stripVTControlCharacters(bytes.toString('utf8'));
+  }
+
+  const output = Buffer.allocUnsafe(bytes.length);
+  let written = 0;
+  for (let offset = 0; offset < bytes.length;) {
+    const start = offset + DOCKER_FRAME_HEADER_BYTES;
+    if (start > bytes.length) {
+      throw new DockerError('Docker returned an incomplete log frame.');
+    }
+
+    const streamType = bytes.readUInt8(offset);
+    const end = start + bytes.readUInt32BE(offset + 4);
+    if ((streamType !== 1 && streamType !== 2) || bytes.readUIntBE(offset + 1, 3) !== 0 || end > bytes.length) {
+      throw new DockerError('Docker returned an invalid log frame.');
+    }
+
+    written += bytes.copy(output, written, start, end);
+    offset = end;
+  }
+
+  return stripVTControlCharacters(output.toString('utf8', 0, written));
+}
 
 class DockerExecutionProvider implements ExecutionProvider {
   private docker: Docker;
@@ -114,6 +146,72 @@ class DockerExecutionProvider implements ExecutionProvider {
     } catch (error) {
       logger.error({ error, serverId }, 'Failed to get container status');
       throw new DockerError(`Failed to get container status: ${(error as Error).message}`);
+    }
+  }
+
+  async getLogs(serverId: string): Promise<ServerLogsResponse> {
+    const signal = AbortSignal.timeout(LOG_TIMEOUT_MS);
+    const unavailable = 'The managed Docker container is no longer available. Check the server status and try again.';
+
+    try {
+      const name = encodeURIComponent(this.getContainerName(serverId));
+      const container = await this.docker.getContainer(name).inspect({ abortSignal: signal });
+      const labelsMatch = Object.entries(this.getLabels(serverId)).every(
+        ([key, value]) => container.Config.Labels?.[key] === value
+      );
+      if (!container.State.Running || !labelsMatch) {
+        throw new ServerStateError(unavailable);
+      }
+
+      // Keep Docker's response as bytes and enforce the size limit as it arrives.
+      const stream = await new Promise<Readable>((resolve, reject) => {
+        this.docker.modem.dial({
+          path: `/containers/${encodeURIComponent(container.Id)}/logs?`,
+          method: 'GET',
+          isStream: true,
+          abortSignal: signal,
+          statusCodes: { 200: true },
+          options: { stdout: true, stderr: true, follow: false, tail: LOG_LINE_LIMIT }
+        }, (error, response) => {
+          if (error) {
+            reject(error);
+          } else if (response instanceof Readable) {
+            resolve(response);
+          } else {
+            reject(new DockerError('Docker returned an unreadable log response.'));
+          }
+        });
+      });
+
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of addAbortSignal(signal, stream)) {
+        size += chunk.length;
+        if (size > LOG_BYTE_LIMIT) {
+          throw new DockerError('The Docker log snapshot exceeds 8 MiB. View this output with docker logs on the host.');
+        }
+        chunks.push(chunk);
+      }
+
+      return {
+        logs: decodeDockerLogs(Buffer.concat(chunks, size), container.Config.Tty),
+        lineLimit: LOG_LINE_LIMIT
+      };
+    } catch (error) {
+      if (error instanceof ServerStateError || error instanceof DockerError) {
+        throw error;
+      }
+
+      const statusCode = (error as { statusCode?: number })?.statusCode;
+      if (statusCode === 404) {
+        throw new ServerStateError(unavailable);
+      }
+      if (signal.aborted) {
+        throw new DockerError('Docker took too long to return the logs. Close and reopen Logs to try again.');
+      }
+
+      logger.warn({ serverId, statusCode }, 'Docker log read failed');
+      throw new DockerError('Could not read the container logs. Check Docker and the container’s logging driver.');
     }
   }
 

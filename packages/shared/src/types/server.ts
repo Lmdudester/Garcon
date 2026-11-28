@@ -77,6 +77,7 @@ export const ServerResponseSchema = z.object({
   description: z.string().max(250).optional(),
   templateId: z.string(),
   templateName: z.string().optional(),
+  executionMode: z.enum(['docker', 'native']).optional(),
   status: ServerStatusSchema,
   startedAt: z.string().datetime().optional(),
   uptime: z.number().optional(),
@@ -94,6 +95,11 @@ export const ServerResponseSchema = z.object({
 });
 
 export type ServerResponse = z.infer<typeof ServerResponseSchema>;
+
+export interface ServerLogsResponse {
+  logs: string;
+  lineLimit: number;
+}
 
 export const UpdateServerRequestSchema = z.object({
   name: z.string().min(1).max(100).optional(),

@@ -15,6 +15,7 @@ import { DeleteServerDialog } from './DeleteServerDialog';
 import { BackupDialog } from './BackupDialog';
 import { UpdateWorkflow } from './UpdateWorkflow';
 import { EditServerDialog } from './EditServerDialog';
+import { ServerLogsDialog } from './ServerLogsDialog';
 
 interface ServerControlsProps {
   server: ServerResponse;
@@ -326,6 +327,14 @@ export function ServerControls({ server }: ServerControlsProps) {
             </Button>
           )}
         </>
+      )}
+
+      {server.executionMode === 'docker' && (
+        <ServerLogsDialog
+          key={server.id}
+          server={server}
+          fallbackFocusRef={controlsRef}
+        />
       )}
 
       {isCrashed && (

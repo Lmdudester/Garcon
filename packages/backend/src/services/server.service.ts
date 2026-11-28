@@ -4,6 +4,7 @@ import type {
   ServerConfig,
   Server,
   ServerResponse,
+  ServerLogsResponse,
   CreateServerRequest,
   UpdateServerRequest,
   ServerStatus,
@@ -182,7 +183,7 @@ export class ServerService {
 
     for (const [id, state] of this.servers) {
       const template = templateService.getTemplateSync(state.config.templateId);
-      responses.push(this.toResponse(id, state, template?.name));
+      responses.push(this.toResponse(id, state, template));
     }
 
     const order = await this.loadServerOrder();
@@ -205,7 +206,24 @@ export class ServerService {
     }
 
     const template = templateService.getTemplateSync(state.config.templateId);
-    return this.toResponse(id, state, template?.name);
+    return this.toResponse(id, state, template);
+  }
+
+  async getServerLogs(id: string): Promise<ServerLogsResponse> {
+    const state = this.servers.get(id);
+    if (!state) {
+      throw new NotFoundError('Server', id);
+    }
+
+    const template = this.requireServerTemplate(state.config.templateId);
+    if (template.executionMode !== 'docker') {
+      throw new ServerStateError('Docker logs are only available for Docker servers.');
+    }
+    if (state.status !== 'running') {
+      throw new ServerStateError('Start the server to view its Docker logs.');
+    }
+
+    return dockerProvider.getLogs(id);
   }
 
   async importServer(request: CreateServerRequest): Promise<ServerResponse> {
@@ -307,7 +325,7 @@ export class ServerService {
 
     logger.info({ serverId, name: request.name }, 'Server imported');
 
-    return this.toResponse(serverId, state, template.name);
+    return this.toResponse(serverId, state, template);
   }
 
   async deleteServer(id: string): Promise<void> {
@@ -373,7 +391,7 @@ export class ServerService {
     }
 
     const template = templateService.getTemplateSync(state.config.templateId);
-    return this.toResponse(id, state, template?.name);
+    return this.toResponse(id, state, template);
   }
 
   async startServer(id: string): Promise<ServerResponse> {
@@ -412,7 +430,7 @@ export class ServerService {
 
       logger.info({ serverId: id }, 'Server started');
 
-      return this.toResponse(id, state, template.name);
+      return this.toResponse(id, state, template);
     } catch (error) {
       this.updateStatus(id, 'error');
       throw error;
@@ -448,7 +466,7 @@ export class ServerService {
 
       logger.info({ serverId: id }, 'Server stopped');
 
-      return this.toResponse(id, state, template.name);
+      return this.toResponse(id, state, template);
     } catch (error) {
       this.updateStatus(id, 'error');
       throw error;
@@ -519,7 +537,7 @@ export class ServerService {
       logger.info({ serverId: id }, 'Update applied');
 
       const template = templateService.getTemplateSync(state.config.templateId);
-      return this.toResponse(id, state, template?.name);
+      return this.toResponse(id, state, template);
     } catch (error) {
       await this.saveUpdateStage(id, 'initiated');
       this.updateStatus(id, 'error');
@@ -546,7 +564,7 @@ export class ServerService {
     logger.info({ serverId: id }, 'Update cancelled');
 
     const template = templateService.getTemplateSync(state.config.templateId);
-    return this.toResponse(id, state, template?.name);
+    return this.toResponse(id, state, template);
   }
 
   async acknowledgeCrash(id: string): Promise<ServerResponse> {
@@ -571,7 +589,7 @@ export class ServerService {
 
     logger.info({ serverId: id }, 'Crash acknowledged, process removed');
 
-    return this.toResponse(id, state, template.name);
+    return this.toResponse(id, state, template);
   }
 
   async reorderServers(orderedIds: string[]): Promise<void> {
@@ -626,7 +644,7 @@ export class ServerService {
   private toResponse(
     id: string,
     state: ServerState,
-    templateName?: string
+    template?: Template
   ): ServerResponse {
     const uptime = state.startedAt
       ? Math.floor((Date.now() - new Date(state.startedAt).getTime()) / 1000)
@@ -637,7 +655,8 @@ export class ServerService {
       name: state.config.name,
       description: state.config.description,
       templateId: state.config.templateId,
-      templateName,
+      templateName: template?.name,
+      executionMode: template?.executionMode,
       status: state.status,
       startedAt: state.startedAt,
       uptime,
